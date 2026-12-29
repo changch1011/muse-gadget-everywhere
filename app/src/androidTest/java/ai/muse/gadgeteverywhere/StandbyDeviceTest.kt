@@ -94,6 +94,25 @@ class StandbyDeviceTest {
         assertEquals("no room, no move", 0, StandbyView.wander(5, 7, -40))
     }
 
+    @Test fun landscapePutsTheSummaryBesideTheClockAndPortraitBelowIt() {
+        card(JSONObject().put("title", "Today").put("text", "line\n".repeat(30)).toString())
+        onMain {
+            val view = StandbyView(context).apply { refresh() }
+            fun place(w: Int, h: Int) {
+                view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                view.layout(0, 0, w, h)
+            }
+            fun at(tag: String): IntArray {
+                val v = view.findViewWithTag<TextView>(tag); val out = IntArray(2); v.getLocationInWindow(out); return out
+            }
+            place(2560, 1600)   // the MediaPad M3, landscape
+            assertTrue("summary right of the clock", at("standby_title")[0] > at("standby_clock")[0])
+            assertTrue("at most twelve lines", view.findViewWithTag<TextView>("standby_text").maxLines <= 12)
+            place(1600, 2560)
+            assertTrue("summary below the clock", at("standby_title")[1] > at("standby_clock")[1])
+        }
+    }
+
     @Test fun aCardLeavesWhenItsTimeIsUp() {
         var now = 1000L
         LastCard.now = { now }
