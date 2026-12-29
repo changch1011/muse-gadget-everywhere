@@ -47,19 +47,23 @@ object LastCard {
     }
 }
 
-/** Clock, date, next alarm, connection and Muse's latest card on black. It wanders a little every minute, so that nothing burns into the display. */
+/** Clock on the left, Muse's latest card (today's monitoring summary) on the right, on black.
+ *  Portrait or narrow screens fall back to one column. It wanders a little every minute, so that nothing burns into the display. */
 class StandbyView(context: Context) : FrameLayout(context) {
-    private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val column = LinearLayout(context)   // the whole board; its orientation follows the screen
+    private val left = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val right = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val divider = View(context).apply { setBackgroundColor(context.getColor(R.color.ink_faint)); alpha = 0.35f }
     private val clock = TextClock(context).apply { tag = "standby_clock"; setTextColor(context.getColor(R.color.ink)); includeFontPadding = false }
     private fun line(name: String, size: Float, color: Int, lines: Int) = TextView(context).apply {
         tag = name; textSize = size; setTextColor(context.getColor(color)); maxLines = lines; ellipsize = TextUtils.TruncateAt.END; setPadding(0, context.dp(4), 0, 0)
     }
-    private val alarm = line("standby_alarm", 18f, R.color.ink_dim, 1)
+    private val alarm = line("standby_alarm", 18f, R.color.ink_dim, 2)
     private val connection = line("standby_connection", 14f, R.color.ink_dim, 1)
     /** This hides the notification, and a screen saver also the sign that a TV shows while Hey Muse listens, so an open microphone is told here. */
     private val microphone = line("standby_microphone", 16f, R.color.accent, 1)
-    private val title = line("standby_title", 20f, R.color.ink, 1)
-    private val body = line("standby_text", 18f, R.color.ink, 4)
+    private val title = line("standby_title", 24f, R.color.accent, 2)
+    private val body = line("standby_text", 20f, R.color.ink, MAX_LINES).apply { setLineSpacing(0f, 1.15f) }
     private val observer: () -> Unit = { refresh() }
     private val clockPaint = android.text.TextPaint()
     private val tick = object : Runnable { override fun run() { refresh(); postDelayed(this, 5000) } }
@@ -71,23 +75,47 @@ class StandbyView(context: Context) : FrameLayout(context) {
             format12Hour = pattern; format24Hour = pattern
             textSize = 20f; setTextColor(context.getColor(R.color.ink_dim))
         }
-        for (view in listOf(clock, date, alarm, microphone, title, body, connection)) column.addView(view)
-        title.setPadding(0, context.dp(20), 0, 0)
+        for (view in listOf(clock, date, alarm, microphone, connection)) left.addView(view)
+        for (view in listOf(title, body)) right.addView(view)
+        left.layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        divider.layoutParams = LinearLayout.LayoutParams(context.dp(1), LayoutParams.MATCH_PARENT).apply {
+            val half = context.dp(GAP_DP) / 2; setMargins(half, 0, half, 0)
+        }
+        right.layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        for (view in listOf(left, divider, right)) column.addView(view)
         addView(column, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
-    /** At most three quarters of the width, so that it has somewhere to go, and as many lines of the card as the height allows. */
+    /** Two columns when wider than tall, one column otherwise; as many summary lines as the height allows. */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec); val h = MeasureSpec.getSize(heightMeasureSpec)
+        val edge = context.dp(EDGE_DP); val wanderRoom = context.dp(WANDER_DP)
+        val maxW = (w - 2 * edge - wanderRoom).coerceAtLeast(0)
+        val maxH = (h - 2 * edge - wanderRoom).coerceAtLeast(0)
+        val landscape = w > h
+        val hasCard = title.visibility != View.GONE || body.visibility != View.GONE
+        val twoColumns = landscape && hasCard
+        column.orientation = if (twoColumns) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        divider.visibility = if (twoColumns) View.VISIBLE else View.GONE
+        right.visibility = if (hasCard) View.VISIBLE else View.GONE
+        val gap = context.dp(GAP_DP)
+        val leftW = if (twoColumns) ((maxW - gap) * LEFT_SHARE).toInt() else maxW
+        val rightW = if (twoColumns) maxW - gap - context.dp(1) - leftW else maxW
+        // Mutate in place: assigning fresh params here would ask for another layout pass every time.
+        (left.layoutParams as LinearLayout.LayoutParams).width = leftW
+        (right.layoutParams as LinearLayout.LayoutParams).apply {
+            width = rightW; topMargin = if (!twoColumns && hasCard) context.dp(20) else 0
+        }
         // The time stays on one line, smaller where it would not fit: in Chinese 上午 comes before it.
         clockPaint.set(clock.paint); clockPaint.textSize = minOf(w, h) * 0.2f
-        val wide = clockPaint.measureText(clock.text.toString()); val room = w * 3 / 4f
-        val side = if (wide > room) clockPaint.textSize * room / wide * 0.98f else clockPaint.textSize
+        val wide = clockPaint.measureText(clock.text.toString()); val room = leftW.toFloat()
+        val side = if (wide > room && wide > 0) clockPaint.textSize * room / wide * 0.98f else clockPaint.textSize
         if (clock.textSize != side) clock.setTextSize(TypedValue.COMPLEX_UNIT_PX, side)
-        for (lines in 4 downTo 1) {
+        val mostLines = if (twoColumns) MAX_LINES else PORTRAIT_LINES
+        for (lines in mostLines downTo 1) {
             if (body.maxLines != lines) body.maxLines = lines
-            column.measure(MeasureSpec.makeMeasureSpec(w * 3 / 4, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            if (column.measuredHeight <= h - 2 * context.dp(EDGE_DP)) break
+            column.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            if (column.measuredHeight <= maxH) break
         }
         setMeasuredDimension(w, h)
     }
@@ -129,6 +157,11 @@ class StandbyView(context: Context) : FrameLayout(context) {
 
     companion object {
         private const val EDGE_DP = 24
+        private const val WANDER_DP = 16   // room kept free so the board can still wander
+        private const val GAP_DP = 32
+        private const val LEFT_SHARE = 0.42f
+        private const val MAX_LINES = 12
+        private const val PORTRAIT_LINES = 4
 
         /** Where it is at [minute] within [room]: to the far end in [steps] minutes, and back. */
         internal fun wander(minute: Long, steps: Int, room: Int): Int {
