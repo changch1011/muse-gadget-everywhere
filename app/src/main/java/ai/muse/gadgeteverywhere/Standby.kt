@@ -274,7 +274,7 @@ class StandbyView(context: Context) : FrameLayout(context) {
     }
 
     /** One forecast card: weekday, weather picture, temperature and rain chance. */
-    private class DayCard(context: Context, private val scale: Float) : LinearLayout(context) {
+    private class DayCard(private val context: Context, private val scale: Float) : LinearLayout(context) {
         private fun pad(n: Int) = context.dp((n * scale).toInt().coerceAtLeast(1))
         private val day = TextView(context).apply { textSize = 22f * scale; setTextColor(DIM) }
         private val icon = WeatherIcon(context)
