@@ -47,76 +47,128 @@ object LastCard {
     }
 }
 
-/** Clock on the left, Muse's latest card (today's monitoring summary) on the right, on black.
- *  Portrait or narrow screens fall back to one column. It wanders a little every minute, so that nothing burns into the display. */
+/** v12 standby board (landscape): today's weather, three forecast cards and a big clock on the
+ *  left; Muse's monitoring summary panel on the right; Usagi floating top-right. Portrait stacks.
+ *  Data arrives as the latest card's text, one record per line, fields split by '|':
+ *    WEATHER|rain|17-24°C|土城區 · 多雲午後陣雨 · 降雨 60%
+ *    DAY|週四|suncloud|13-24°|10%        (up to three; kind: sun, suncloud or rain)
+ *    ITEM|台股|6漲1平 · 加權 +1.22%       (summary rows; plain lines become rows too)
+ *  The card title is the panel heading. Missing data shows placeholders, never crashes.
+ *  It wanders a little every minute, so that nothing burns into the display. */
 class StandbyView(context: Context) : FrameLayout(context) {
-    private val column = LinearLayout(context)   // the whole board; its orientation follows the screen
+    private val scale = (context.resources.configuration.screenWidthDp / 1280f).coerceIn(0.5f, 1.25f)
+    private fun sp(n: Float) = n * scale
+    private fun pad(n: Int) = context.dp((n * scale).toInt().coerceAtLeast(1))
+
+    private val board = LinearLayout(context)   // orientation follows the screen
     private val left = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val right = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val divider = View(context).apply { setBackgroundColor(context.getColor(R.color.ink_faint)); alpha = 0.35f }
-    private val clock = TextClock(context).apply { tag = "standby_clock"; setTextColor(context.getColor(R.color.ink)); includeFontPadding = false }
-    private fun line(name: String, size: Float, color: Int, lines: Int) = TextView(context).apply {
-        tag = name; textSize = size; setTextColor(context.getColor(color)); maxLines = lines; ellipsize = TextUtils.TruncateAt.END; setPadding(0, context.dp(4), 0, 0)
+    private val clock = TextClock(context).apply { tag = "standby_clock"; setTextColor(INK); includeFontPadding = false }
+    private fun line(name: String, size: Float, color: Int, lines: Int = 1) = TextView(context).apply {
+        tag = name; textSize = sp(size); setTextColor(color); maxLines = lines; ellipsize = TextUtils.TruncateAt.END
     }
-    private val alarm = line("standby_alarm", 18f, R.color.ink_dim, 2)
-    private val connection = line("standby_connection", 14f, R.color.ink_dim, 1)
+    private val weatherIcon = WeatherIcon(context)
+    private val weatherTemp = line("standby_weather_temp", 44f, INK)
+    private val weatherDesc = line("standby_weather_desc", 23f, DIM)
+    private val dayCards = List(3) { DayCard(context, scale) }
+    private val date = TextClock(context).apply {
+        val pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd")
+        format12Hour = pattern; format24Hour = pattern; textSize = sp(27f); setTextColor(DIM); tag = "standby_date"
+    }
+    private val alarm = line("standby_alarm", 22f, DIM)
+    private val connection = line("standby_connection", 20f, DIM)
     /** This hides the notification, and a screen saver also the sign that a TV shows while Hey Muse listens, so an open microphone is told here. */
-    private val microphone = line("standby_microphone", 16f, R.color.accent, 1)
-    private val title = line("standby_title", 24f, R.color.accent, 2)
-    private val body = line("standby_text", 20f, R.color.ink, MAX_LINES).apply { setLineSpacing(0f, 1.15f) }
+    private val microphone = line("standby_microphone", 20f, ACCENT)
+    private val title = line("standby_title", 32f, ACCENT)
+    private val body = line("standby_text", 20f, INK, MAX_LINES)   // kept for tests/plain fallback counting
+    private val itemsBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    private val usagi = android.widget.ImageView(context).apply {
+        setImageResource(R.drawable.usagi); tag = "standby_usagi"
+        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+    }
     private val observer: () -> Unit = { refresh() }
-    private val clockPaint = android.text.TextPaint()
     private val tick = object : Runnable { override fun run() { refresh(); postDelayed(this, 5000) } }
+    private var shownCard: String? = null
+    private var bob: android.animation.ObjectAnimator? = null
 
     init {
-        setBackgroundColor(android.graphics.Color.BLACK)
-        val date = TextClock(context).apply {
-            val pattern = DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd")
-            format12Hour = pattern; format24Hour = pattern
-            textSize = 20f; setTextColor(context.getColor(R.color.ink_dim))
+        background = object : android.graphics.drawable.Drawable() {
+            override fun draw(canvas: android.graphics.Canvas) {
+                val paint = android.graphics.Paint()
+                paint.shader = android.graphics.RadialGradient(
+                    0f, 0f, maxOf(bounds.width(), bounds.height()) * 0.85f,
+                    intArrayOf(0xFF16263F.toInt(), 0xFF080C14.toInt()), floatArrayOf(0f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP)
+                canvas.drawRect(bounds, paint)
+            }
+            override fun setAlpha(alpha: Int) {}
+            override fun setColorFilter(filter: android.graphics.ColorFilter?) {}
+            @Deprecated("Deprecated in Java") override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
         }
-        for (view in listOf(clock, date, alarm, microphone, connection)) left.addView(view)
-        for (view in listOf(title, body)) right.addView(view)
-        left.layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-        divider.layoutParams = LinearLayout.LayoutParams(context.dp(1), LayoutParams.MATCH_PARENT).apply {
-            val half = context.dp(GAP_DP) / 2; setMargins(half, 0, half, 0)
+        // Left: weather row
+        val weatherRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        weatherRow.addView(weatherIcon, LinearLayout.LayoutParams(pad(150), pad(130)))
+        val weatherText = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        weatherText.addView(weatherTemp); weatherText.addView(weatherDesc)
+        weatherRow.addView(weatherText, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = pad(16) })
+        left.addView(weatherRow)
+        // Left: three forecast cards
+        val daysRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        dayCards.forEachIndexed { i, card ->
+            daysRow.addView(card, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (i > 0) leftMargin = pad(14)
+            })
         }
-        right.layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
-        for (view in listOf(left, divider, right)) column.addView(view)
-        addView(column, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        left.addView(daysRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = pad(22) })
+        // Left: clock, orange rule, date + alarm/connection
+        clock.textSize = sp(128f)
+        left.addView(clock, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { topMargin = pad(10) })
+        left.addView(View(context).apply { setBackgroundColor(ORANGE) },
+            LinearLayout.LayoutParams(pad(72), pad(6)).apply { topMargin = pad(4); bottomMargin = pad(14) })
+        val footRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        footRow.addView(date)
+        val footRight = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        footRight.addView(alarm); footRight.addView(connection); footRight.addView(microphone)
+        footRow.addView(footRight, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = pad(36) })
+        left.addView(footRow)
+        // Right: summary panel
+        right.background = panelBackground()
+        right.setPadding(pad(34), pad(28), pad(34), pad(24))
+        right.addView(title)
+        body.visibility = View.GONE
+        right.addView(body)
+        right.addView(itemsBox, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = pad(14) })
+        board.addView(left, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.02f))
+        board.addView(right, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = pad(56) })
+        addView(board, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(usagi, LayoutParams(pad(250), pad(250)).apply {
+            gravity = android.view.Gravity.TOP or android.view.Gravity.END
+            topMargin = pad(28); rightMargin = pad(56)
+        })
     }
 
-    /** Two columns when wider than tall, one column otherwise; as many summary lines as the height allows. */
+    private fun panelBackground() = android.graphics.drawable.GradientDrawable().apply {
+        setColor(0xE6121A28.toInt()); cornerRadius = pad(24).toFloat()
+        setStroke(maxOf(1, pad(1)), 0xFF2D3C55.toInt())
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec); val h = MeasureSpec.getSize(heightMeasureSpec)
-        val edge = context.dp(EDGE_DP); val wanderRoom = context.dp(WANDER_DP)
-        val maxW = (w - 2 * edge - wanderRoom).coerceAtLeast(0)
-        val maxH = (h - 2 * edge - wanderRoom).coerceAtLeast(0)
         val landscape = w > h
-        val hasCard = title.visibility != View.GONE || body.visibility != View.GONE
-        val twoColumns = landscape && hasCard
-        column.orientation = if (twoColumns) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        divider.visibility = if (twoColumns) View.VISIBLE else View.GONE
-        right.visibility = if (hasCard) View.VISIBLE else View.GONE
-        val gap = context.dp(GAP_DP)
-        val leftW = if (twoColumns) ((maxW - gap) * LEFT_SHARE).toInt() else maxW
-        val rightW = if (twoColumns) maxW - gap - context.dp(1) - leftW else maxW
-        // Mutate in place: assigning fresh params here would ask for another layout pass every time.
-        (left.layoutParams as LinearLayout.LayoutParams).width = leftW
+        board.orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        (left.layoutParams as LinearLayout.LayoutParams).apply {
+            width = if (landscape) 0 else LayoutParams.MATCH_PARENT; weight = if (landscape) 1.02f else 0f
+        }
         (right.layoutParams as LinearLayout.LayoutParams).apply {
-            width = rightW; topMargin = if (!twoColumns && hasCard) context.dp(20) else 0
+            width = if (landscape) 0 else LayoutParams.MATCH_PARENT; weight = if (landscape) 1f else 0f
+            leftMargin = if (landscape) pad(56) else 0; topMargin = if (landscape) 0 else pad(28)
         }
-        // The time stays on one line, smaller where it would not fit: in Chinese 上午 comes before it.
-        clockPaint.set(clock.paint); clockPaint.textSize = minOf(w, h) * 0.2f
-        val wide = clockPaint.measureText(clock.text.toString()); val room = leftW.toFloat()
-        val side = if (wide > room && wide > 0) clockPaint.textSize * room / wide * 0.98f else clockPaint.textSize
-        if (clock.textSize != side) clock.setTextSize(TypedValue.COMPLEX_UNIT_PX, side)
-        val mostLines = if (twoColumns) MAX_LINES else PORTRAIT_LINES
-        for (lines in mostLines downTo 1) {
-            if (body.maxLines != lines) body.maxLines = lines
-            column.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            if (column.measuredHeight <= maxH) break
-        }
+        val edge = pad(EDGE_DP)
+        (board.layoutParams as LayoutParams).width = (w - 2 * edge).coerceAtLeast(0)
+        board.measure(
+            MeasureSpec.makeMeasureSpec((w - 2 * edge).coerceAtLeast(0), MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec((h - 2 * edge).coerceAtLeast(0), MeasureSpec.AT_MOST))
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         setMeasuredDimension(w, h)
     }
 
@@ -125,8 +177,18 @@ class StandbyView(context: Context) : FrameLayout(context) {
         place()
     }
 
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); WakeWord.observe(observer); CallSession.observe(observer); tick.run() }
-    override fun onDetachedFromWindow() { removeCallbacks(tick); WakeWord.unobserve(observer); CallSession.unobserve(observer); super.onDetachedFromWindow() }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow(); WakeWord.observe(observer); CallSession.observe(observer); tick.run()
+        bob = android.animation.ObjectAnimator.ofFloat(usagi, "translationY", 0f, -pad(14).toFloat()).apply {
+            duration = 2200; repeatMode = android.animation.ValueAnimator.REVERSE
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.AccelerateDecelerateInterpolator(); start()
+        }
+    }
+    override fun onDetachedFromWindow() {
+        bob?.cancel(); bob = null
+        removeCallbacks(tick); WakeWord.unobserve(observer); CallSession.unobserve(observer); super.onDetachedFromWindow()
+    }
 
     internal fun refresh() {
         fun set(view: TextView, text: String?) {
@@ -138,30 +200,141 @@ class StandbyView(context: Context) : FrameLayout(context) {
             val time = DateUtils.formatDateTime(context, it.at, DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_WEEKDAY)
             context.getString(R.string.standby_next, listOf(time, if (locked) "" else it.label).filter { part -> part.isNotEmpty() }.joinToString(" · "))
         })
-        set(connection, context.getString(GadgetService.stateLabel(DeviceBridge.current?.connection?.optString("state") ?: GadgetService.lastState)))
+        val state = GadgetService.stateLabel(DeviceBridge.current?.connection?.optString("state") ?: GadgetService.lastState)
+        set(connection, "● " + context.getString(state))
         set(microphone, when {
             CallSession.isLive() -> context.getString(R.string.standby_call)
             WakeWord.sign() == WakeWord.Sign.LISTENING -> context.getString(R.string.wake_listening)
             else -> null
         })
         val card = if (locked) null else LastCard.current(context)
-        set(title, card?.title); set(body, card?.text)
+        val key = card?.let { it.title + "\n" + it.text }
+        if (key != shownCard) { shownCard = key; showCard(card) }
         place()
     }
 
+    private fun showCard(card: LastCard.Card?) {
+        title.text = card?.title?.takeIf { it.isNotEmpty() } ?: "今日監控摘要"
+        body.text = card?.text.orEmpty()
+        var weather: List<String>? = null
+        val days = mutableListOf<List<String>>(); val items = mutableListOf<Pair<String, String>>()
+        for (raw in card?.text.orEmpty().lines()) {
+            val parts = raw.split("|").map { it.trim() }
+            when {
+                parts.size >= 4 && parts[0].equals("WEATHER", true) -> weather = parts
+                parts.size >= 5 && parts[0].equals("DAY", true) -> days.add(parts)
+                parts.size >= 3 && parts[0].equals("ITEM", true) -> items.add(parts[1] to parts.drop(2).joinToString("|"))
+                raw.isNotBlank() -> items.add(raw.trim() to "")
+            }
+        }
+        weatherIcon.kind = weather?.getOrNull(1) ?: "suncloud"
+        weatherTemp.text = weather?.getOrNull(2)?.takeIf { it.isNotEmpty() } ?: "--°C"
+        weatherDesc.text = weather?.getOrNull(3)?.takeIf { it.isNotEmpty() } ?: "天氣待更新"
+        dayCards.forEachIndexed { i, cardView ->
+            val d = days.getOrNull(i)
+            cardView.show(d?.getOrNull(1) ?: "—", d?.getOrNull(2) ?: "suncloud",
+                d?.getOrNull(3) ?: "--°", d?.getOrNull(4) ?: "--%")
+        }
+        itemsBox.removeAllViews()
+        val rows = items.ifEmpty { listOf("摘要待更新" to "") }
+        rows.take(MAX_ITEMS).forEachIndexed { i, (name, desc) ->
+            val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(View(context).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(dotColor(name, i))
+                }
+            }, LinearLayout.LayoutParams(pad(13), pad(13)).apply { topMargin = pad(12); rightMargin = pad(18) })
+            val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(line("standby_item_$i", 27f, INK).apply { text = name })
+            if (desc.isNotEmpty()) texts.addView(line("standby_item_desc_$i", 22f, DIM).apply { text = desc })
+            row.addView(texts, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            itemsBox.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                if (i > 0) topMargin = pad(16)
+            })
+        }
+    }
+
+    private fun dotColor(name: String, index: Int): Int = when {
+        name.contains("台股") -> 0xFFFF5A5A.toInt()
+        name.contains("美股") -> 0xFFFFBE50.toInt()
+        name.contains("活動") -> 0xFF8CE6A0.toInt()
+        else -> ACCENT
+    }
+
     private fun place(minute: Long = System.currentTimeMillis() / 60_000) {
-        val edge = context.dp(EDGE_DP)
-        column.translationX = (edge + wander(minute, 7, width - column.width - 2 * edge)).toFloat()
-        column.translationY = (edge + wander(minute, 11, height - column.height - 2 * edge)).toFloat()
+        val edge = pad(EDGE_DP)
+        board.translationX = (edge + wander(minute, 7, width - board.width - 2 * edge)).toFloat()
+        board.translationY = (edge + wander(minute, 11, height - board.height - 2 * edge)).toFloat()
+    }
+
+    /** One forecast card: weekday, weather picture, temperature and rain chance. */
+    private class DayCard(context: Context, private val scale: Float) : LinearLayout(context) {
+        private fun pad(n: Int) = context.dp((n * scale).toInt().coerceAtLeast(1))
+        private val day = TextView(context).apply { textSize = 22f * scale; setTextColor(DIM) }
+        private val icon = WeatherIcon(context)
+        private val temp = TextView(context).apply { textSize = 22f * scale; setTextColor(INK); maxLines = 1 }
+        private val rain = TextView(context).apply { textSize = 20f * scale; setTextColor(ACCENT); maxLines = 1 }
+        init {
+            orientation = VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0xE6121A28.toInt()); cornerRadius = pad(16).toFloat()
+                setStroke(maxOf(1, pad(1)), 0xFF2D3C55.toInt())
+            }
+            setPadding(pad(18), pad(12), pad(18), pad(12))
+            addView(day)
+            addView(icon, LayoutParams(pad(120), pad(84)))
+            val bottom = LinearLayout(context).apply { orientation = HORIZONTAL }
+            bottom.addView(temp, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            bottom.addView(rain)
+            addView(bottom)
+        }
+        fun show(dayText: String, kind: String, tempText: String, rainText: String) {
+            day.text = dayText; icon.kind = kind; temp.text = tempText; rain.text = rainText
+        }
+    }
+
+    /** Sun, sun behind cloud, or rain, drawn to match the preview. */
+    private class WeatherIcon(context: Context) : View(context) {
+        var kind: String = "suncloud"
+            set(value) { field = value; invalidate() }
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val s = minOf(width / 265f, height / 245f)
+            fun x(v: Float) = v * s; fun y(v: Float) = v * s
+            paint.style = android.graphics.Paint.Style.STROKE; paint.strokeCap = android.graphics.Paint.Cap.ROUND
+            paint.color = 0xFFFFC846.toInt(); paint.strokeWidth = 10f * s
+            val cx = x(70f); val cy = y(60f); val r = x(52f)
+            for (deg in 0 until 360 step 45) {
+                val a = Math.toRadians(deg.toDouble())
+                canvas.drawLine(cx + (kotlin.math.cos(a) * (r + 14 * s)).toFloat(), cy + (kotlin.math.sin(a) * (r + 14 * s)).toFloat(),
+                    cx + (kotlin.math.cos(a) * (r + 36 * s)).toFloat(), cy + (kotlin.math.sin(a) * (r + 36 * s)).toFloat(), paint)
+            }
+            paint.style = android.graphics.Paint.Style.FILL
+            canvas.drawCircle(cx, cy, r, paint)
+            if (kind != "sun") {
+                paint.color = 0xFFC8D7EB.toInt()
+                canvas.drawOval(x(55f), y(70f), x(175f), y(165f), paint)
+                canvas.drawOval(x(125f), y(45f), x(265f), y(165f), paint)
+                canvas.drawRoundRect(x(55f), y(110f), x(265f), y(168f), 28f * s, 28f * s, paint)
+            }
+            if (kind == "rain") {
+                paint.style = android.graphics.Paint.Style.STROKE; paint.color = ACCENT; paint.strokeWidth = 11f * s
+                for (i in 0..2) {
+                    val rx = x(95f + i * 62f)
+                    canvas.drawLine(rx, y(195f), rx - x(16f), y(245f), paint)
+                }
+            }
+        }
     }
 
     companion object {
-        private const val EDGE_DP = 24
-        private const val WANDER_DP = 16   // room kept free so the board can still wander
-        private const val GAP_DP = 32
-        private const val LEFT_SHARE = 0.42f
+        private const val EDGE_DP = 40
         private const val MAX_LINES = 12
-        private const val PORTRAIT_LINES = 4
+        private const val MAX_ITEMS = 6
+        private val INK = 0xFFF2F3F5.toInt()
+        private val DIM = 0xFF9BA0AE.toInt()
+        private val ACCENT = 0xFF6EB4FF.toInt()
+        private val ORANGE = 0xFFFFA03C.toInt()
 
         /** Where it is at [minute] within [room]: to the far end in [steps] minutes, and back. */
         internal fun wander(minute: Long, steps: Int, room: Int): Int {

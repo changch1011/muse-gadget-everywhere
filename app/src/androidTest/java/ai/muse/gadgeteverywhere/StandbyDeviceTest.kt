@@ -113,6 +113,23 @@ class StandbyDeviceTest {
         }
     }
 
+    @Test fun v12CardRecordsFillWeatherDaysAndItems() {
+        val text = listOf(
+            "WEATHER|rain|17-24°C|土城區 · 多雲午後陣雨 · 降雨 60%",
+            "DAY|週四|suncloud|13-24°|10%",
+            "ITEM|台股|6漲1平",
+            "ITEM|下個活動|Wireless Journey 2027",
+        ).joinToString("\n")
+        card(JSONObject().put("title", "今日監控摘要").put("text", text).toString())
+        onMain {
+            val view = StandbyView(context).apply { refresh() }
+            assertEquals("17-24°C", view.findViewWithTag<TextView>("standby_weather_temp").text.toString())
+            assertEquals("台股", view.findViewWithTag<TextView>("standby_item_0").text.toString())
+            assertEquals("下個活動", view.findViewWithTag<TextView>("standby_item_1").text.toString())
+            assertTrue("usagi shown", view.findViewWithTag<View>("standby_usagi") != null)
+        }
+    }
+
     @Test fun aCardLeavesWhenItsTimeIsUp() {
         var now = 1000L
         LastCard.now = { now }
