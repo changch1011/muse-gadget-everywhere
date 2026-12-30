@@ -307,7 +307,8 @@ class StandbyView(context: Context) : FrameLayout(context) {
         private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: android.graphics.Canvas) {
             val s = minOf(width / 265f, height / 245f)
-            fun x(v: Float) = v * s; fun y(v: Float) = v * s
+            fun x(v: Float) = v * s
+            fun y(v: Float) = v * s
             paint.style = android.graphics.Paint.Style.STROKE; paint.strokeCap = android.graphics.Paint.Cap.ROUND
             paint.color = 0xFFFFC846.toInt(); paint.strokeWidth = 10f * s
             val cx = x(70f); val cy = y(60f); val r = x(52f)
