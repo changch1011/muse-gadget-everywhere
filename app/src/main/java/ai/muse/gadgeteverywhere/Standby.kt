@@ -90,6 +90,7 @@ class StandbyView(context: Context) : FrameLayout(context) {
             setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
         }
         tag = "standby_usagi"
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
     }
     private val observer: () -> Unit = { refresh() }
