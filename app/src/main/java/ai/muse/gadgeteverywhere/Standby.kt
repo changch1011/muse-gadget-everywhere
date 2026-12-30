@@ -83,7 +83,13 @@ class StandbyView(context: Context) : FrameLayout(context) {
     private val body = line("standby_text", 20f, INK, MAX_LINES)   // kept for tests/plain fallback counting
     private val itemsBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val usagi = android.widget.ImageView(context).apply {
-        setImageResource(R.drawable.usagi); tag = "standby_usagi"
+        // The fork is pushed through a text-only API, so the picture travels as base64 text.
+        runCatching {
+            val encoded = context.resources.openRawResource(R.raw.usagi).bufferedReader().readText()
+            val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+            setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+        }
+        tag = "standby_usagi"
         scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
     }
     private val observer: () -> Unit = { refresh() }
